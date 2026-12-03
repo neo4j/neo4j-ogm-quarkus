@@ -27,6 +27,12 @@ import io.quarkus.devui.spi.page.Page;
 public class Neo4jOgmDevConsoleProcessor {
 
 	/**
+	 * Needed for the Quarkus build step infrastructure.
+	 */
+	public Neo4jOgmDevConsoleProcessor() {
+	}
+
+	/**
 	 * A record to serialize the entities for {@link #createOgmCard(EntitiesBuildItem)} properly.
 	 *
 	 * @param packageName The package name of the entity

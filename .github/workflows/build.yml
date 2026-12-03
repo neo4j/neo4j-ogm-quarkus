@@ -11,9 +11,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@f43a0e5ff2bd294095638e18286ca9a3d1956744 # v3.6.0
-      - uses: graalvm/setup-graalvm@7f488cf82a3629ee755e4e97342c01d6bed318fa # v1.3.5
+      - uses: graalvm/setup-graalvm@aa9f8f0403ea5923f3136e7d965d41f98c28ac37 # 1.6.11
         with:
           distribution: 'graalvm'
+          version: '25.6'
           java-version: '25'
           components: 'native-image,js'
           github-token: ${{ secrets.GITHUB_TOKEN }}

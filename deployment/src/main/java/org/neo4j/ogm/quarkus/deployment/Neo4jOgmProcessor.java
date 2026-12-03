@@ -15,23 +15,25 @@
  */
 package org.neo4j.ogm.quarkus.deployment;
 
-import io.quarkus.deployment.IsLocalDevelopment;
-import io.quarkus.devui.spi.JsonRPCProvidersBuildItem;
-import org.neo4j.ogm.quarkus.runtime.Neo4jOgmTools;
-import org.neo4j.ogm.quarkus.runtime.Neo4jOgmBuiltTimeProperties;
-import org.neo4j.ogm.quarkus.runtime.Neo4jOgmRecorder;
 import io.quarkus.arc.deployment.SyntheticBeanBuildItem;
+import io.quarkus.core.Phase;
+import io.quarkus.core.deployment.service.ServiceRegistrar;
+import io.quarkus.deployment.IsLocalDevelopment;
 import io.quarkus.deployment.annotations.BuildProducer;
 import io.quarkus.deployment.annotations.BuildStep;
-import io.quarkus.deployment.annotations.ExecutionTime;
-import io.quarkus.deployment.annotations.Record;
 import io.quarkus.deployment.builditem.CombinedIndexBuildItem;
 import io.quarkus.deployment.builditem.FeatureBuildItem;
 import io.quarkus.deployment.builditem.GeneratedResourceBuildItem;
-import io.quarkus.deployment.builditem.ShutdownContextBuildItem;
 import io.quarkus.deployment.builditem.nativeimage.NativeImageResourceBuildItem;
 import io.quarkus.deployment.builditem.nativeimage.ReflectiveClassBuildItem;
-import io.quarkus.neo4j.deployment.Neo4jDriverBuildItem;
+import io.quarkus.devjsonrpc.spi.JsonRPCProvidersBuildItem;
+import io.quarkus.neo4j.runtime.Neo4jConfiguration;
+import jakarta.inject.Singleton;
+import org.neo4j.driver.Driver;
+import org.neo4j.ogm.quarkus.runtime.Neo4jOgmBuiltTimeProperties;
+import org.neo4j.ogm.quarkus.runtime.Neo4jOgmProperties;
+import org.neo4j.ogm.quarkus.runtime.Neo4jOgmSupport;
+import org.neo4j.ogm.quarkus.runtime.Neo4jOgmTools;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -41,6 +43,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
+import java.util.List;
 import java.util.TreeSet;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
@@ -54,6 +57,12 @@ import org.neo4j.ogm.session.SessionFactory;
  * @author Michael J. Simons
  */
 public class Neo4jOgmProcessor {
+
+	/**
+	 * Needed for the Quarkus build step infrastructure.
+	 */
+	public Neo4jOgmProcessor() {
+	}
 
 	private static final String FEATURE_NAME = "neo4j-ogm";
 
@@ -162,31 +171,36 @@ public class Neo4jOgmProcessor {
 	}
 
 	@BuildStep
-	@Record(ExecutionTime.RUNTIME_INIT)
-	Neo4jOgmSessionFactoryBuildItem createSessionFactory(Neo4jOgmRecorder recorder,
-		Neo4jDriverBuildItem driverBuildItem,
-		ShutdownContextBuildItem shutdownContext,
+	void createSessionFactory(ServiceRegistrar reg,
 		BuildProducer<SyntheticBeanBuildItem> syntheticBeans,
 		Neo4jOgmBuiltTimeProperties buildTimeProperties,
 		EntitiesBuildItem allClasses
 	) {
 
 		var allPackages = allClasses.getValue().stream().map(Class::getPackageName)
-			.distinct().toArray(String[]::new);
+			.distinct().toList();
 
-		if (allPackages.length == 0 && buildTimeProperties.basePackages().isPresent()) {
-			allPackages = buildTimeProperties.basePackages().get().toArray(new String[0]);
+		if (allPackages.isEmpty() && buildTimeProperties.basePackages().isPresent()) {
+			allPackages = List.copyOf(buildTimeProperties.basePackages().get());
 		}
 
-		var sessionFactoryRuntimeValue = recorder
-			.initializeSessionFactory(driverBuildItem.getValue(), shutdownContext, allPackages);
+		// Captured by the service lambda below, therefore must be effectively final and immutable
+		var packages = allPackages;
 
-		var beanBuildItem = SyntheticBeanBuildItem.configure(SessionFactory.class)
-			.runtimeValue(sessionFactoryRuntimeValue)
+		// The session factory is a client to an external data system, building on top of the Neo4j driver, so it
+		// belongs to the DATA phase, which also makes it available to INIT services such as migrations
+		reg.forService(SessionFactory.class)
+			.atPhase(Phase.DATA)
+			.require(Neo4jConfiguration.class)
+			.require(Neo4jOgmProperties.class)
+			.require(Driver.class)
+			.onStart((ctx, neo4jConfiguration, ogmProperties, driver) -> Neo4jOgmSupport.initializeSessionFactory(ctx, neo4jConfiguration, ogmProperties, driver, packages));
+
+		// The service value is handed out exactly once, so the bean must not be dependent-scoped
+		syntheticBeans.produce(SyntheticBeanBuildItem.configure(SessionFactory.class)
+			.scope(Singleton.class)
+			.serviceValue(SessionFactory.class)
 			.setRuntimeInit()
-			.done();
-		syntheticBeans.produce(beanBuildItem);
-
-		return new Neo4jOgmSessionFactoryBuildItem(sessionFactoryRuntimeValue);
+			.done());
 	}
 }
