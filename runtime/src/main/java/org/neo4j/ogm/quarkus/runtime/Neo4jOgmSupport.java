@@ -15,10 +15,10 @@
  */
 package org.neo4j.ogm.quarkus.runtime;
 
+import java.util.List;
+
+import io.quarkus.core.StartContext;
 import io.quarkus.neo4j.runtime.Neo4jConfiguration;
-import io.quarkus.runtime.RuntimeValue;
-import io.quarkus.runtime.ShutdownContext;
-import io.quarkus.runtime.annotations.Recorder;
 
 import org.neo4j.driver.Driver;
 import org.neo4j.ogm.config.Configuration;
@@ -26,36 +26,34 @@ import org.neo4j.ogm.drivers.bolt.driver.BoltDriver;
 import org.neo4j.ogm.session.SessionFactory;
 
 /**
- * Runtime recorder for all things OGM.
+ * Runtime support for all things OGM. The static methods in here are invoked from the services registered by the
+ * deployment processor.
+ *
  * @author Michael J. Simons
  */
-@Recorder
-public class Neo4jOgmRecorder {
+public final class Neo4jOgmSupport {
 
-	private final RuntimeValue<Neo4jConfiguration> rtvNeo4jConfiguration;
-	private final RuntimeValue<Neo4jOgmProperties> rtvOgmProperties;
-
-	public Neo4jOgmRecorder(RuntimeValue<Neo4jConfiguration> neo4jConfiguration, RuntimeValue<Neo4jOgmProperties> ogmProperties) {
-		this.rtvNeo4jConfiguration = neo4jConfiguration;
-		this.rtvOgmProperties = ogmProperties;
+	private Neo4jOgmSupport() {
 	}
 
 	/**
 	 * Initializes a custom Neo4j-OGM session factory
 	 *
-	 * @param driverRuntimeValue The required java driver
-	 * @param shutdownContext    Needed to close it
+	 * @param context            The start context of the service, used to register closing the session factory
+	 * @param neo4jConfiguration The configuration of the Neo4j driver extension
+	 * @param ogmProperties      The runtime configuration of this extension
+	 * @param driver             The required java driver
 	 * @param allPackages        the list of packages already discovered
 	 * @return A session factory
 	 */
-	public RuntimeValue<SessionFactory> initializeSessionFactory(
-		RuntimeValue<Driver> driverRuntimeValue,
-		ShutdownContext shutdownContext,
-		String[] allPackages) {
+	public static SessionFactory initializeSessionFactory(
+		StartContext context,
+		Neo4jConfiguration neo4jConfiguration,
+		Neo4jOgmProperties ogmProperties,
+		Driver driver,
+		List<String> allPackages) {
 
-		var neo4jConfiguration = this.rtvNeo4jConfiguration.getValue();
-		var ogmProperties = this.rtvOgmProperties.getValue();
-
+		var packages = allPackages.toArray(String[]::new);
 		var builder = new Configuration.Builder()
 			// Actually not needed for the driver to work, but required for the config not to stumble upon null
 			.uri(neo4jConfiguration.uri());
@@ -67,24 +65,24 @@ public class Neo4jOgmRecorder {
 		if (ogmProperties.useStrictQuerying()) {
 			builder.strictQuerying();
 		}
-		builder.withBasePackages(allPackages);
+		builder.withBasePackages(packages);
 
-		var driver = createConfigurableDriver(driverRuntimeValue);
-		driver.configure(builder.build());
-		var sessionFactory = new SessionFactory(driver, allPackages);
-		shutdownContext.addLastShutdownTask(sessionFactory::close);
-		return new RuntimeValue<>(sessionFactory);
+		var ogmDriver = createConfigurableDriver(driver);
+		ogmDriver.configure(builder.build());
+		var sessionFactory = new SessionFactory(ogmDriver, packages);
+		// Services are stopped in reverse dependency order, so this runs before the Neo4j driver is closed
+		context.onStop(sessionFactory::close);
+		return sessionFactory;
 	}
 
 	/**
 	 * Creates a configurable driver delegating to a bolt driver instance, that does not close itself on reconfiguring.
 	 *
-	 * @param driverRuntimeValue the actual java driver (low level connectivity)
+	 * @param driver the actual java driver (low level connectivity)
 	 * @return an OGM driver.
 	 */
-	private org.neo4j.ogm.driver.Driver createConfigurableDriver(RuntimeValue<Driver> driverRuntimeValue) {
-		return new BoltDriver(driverRuntimeValue.getValue()) {
-
+	private static org.neo4j.ogm.driver.Driver createConfigurableDriver(Driver driver) {
+		return new BoltDriver(driver) {
 
 			@Override
 			public synchronized void close() {
